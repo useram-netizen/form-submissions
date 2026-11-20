@@ -85,6 +85,12 @@ const FORM_MAP = [
     pipelineMatch: 'Grooming Calendar Form Status',
   },
   {
+    key: 'blackFriday',
+    nameMatch: 'black friday',
+    displayName: 'Black Friday',
+    pipelineMatch: 'Black Friday Form Status',
+  },
+  {
     key: 'feedback',
     nameMatch: 'feedback',
     displayName: 'Feedback',
