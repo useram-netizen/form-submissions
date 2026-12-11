@@ -16,9 +16,42 @@ const GHL_API_BASE = 'https://services.leadconnectorhq.com';
 const GHL_API_VERSION = '2021-07-28';
 const GHL_API_TOKEN = process.env.GHL_API_TOKEN;
 const GHL_LOCATION_ID = process.env.GHL_LOCATION_ID;
+const PROMO_API_URL = (process.env.PROMO_API_URL || '').replace(/\/$/, '');
+const SUBMISSIONS_API_SECRET = process.env.SUBMISSIONS_API_SECRET || '';
 
 if (!GHL_API_TOKEN || !GHL_LOCATION_ID) {
   console.warn('[GHL] Warning: GHL_API_TOKEN or GHL_LOCATION_ID not set in .env!');
+}
+
+function formatCents(cents) {
+  const num = Number(cents);
+  if (!Number.isFinite(num)) return '$0.00';
+  return `$${(num / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+async function fetchExternalPromoSubmissions() {
+  if (!PROMO_API_URL || !SUBMISSIONS_API_SECRET) {
+    return [];
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(`${PROMO_API_URL}/api/submissions`, {
+      headers: {
+        Authorization: `Bearer ${SUBMISSIONS_API_SECRET}`,
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      throw new Error(`Promo API returned ${res.status}`);
+    }
+    const data = await res.json();
+    return Array.isArray(data.submissions) ? data.submissions : [];
+  } catch (err) {
+    console.error('[Promo API Error] Failed to fetch external Holiday Promo submissions:', err.message);
+    return [];
+  }
 }
 
 async function ghlFetch(endpoint, options = {}, retries = 2) {
@@ -142,9 +175,9 @@ export async function fetchSubmissionsDashboard() {
   console.log(`\n======================================================`);
   console.log(`[CRM Fetch] Starting full sync for location: ${GHL_LOCATION_ID}`);
 
-  // Step 1: Parallel fetch of forms, pipelines, custom fields, and first page of submissions
-  console.log(`[CRM Step 1] Fetching forms, pipelines, custom fields, and page 1 of submissions...`);
-  const [formsRes, pipelinesRes, customFieldsRes, subPage1] = await Promise.all([
+  // Step 1: Parallel fetch of forms, pipelines, custom fields, page 1 of submissions, and external Holiday Promo submissions
+  console.log(`[CRM Step 1] Fetching forms, pipelines, custom fields, submissions, and external Holiday Promo feed...`);
+  const [formsRes, pipelinesRes, customFieldsRes, subPage1, externalPromoSubs] = await Promise.all([
     ghlFetch(`/forms/?locationId=${GHL_LOCATION_ID}&limit=100`).catch((err) => {
       console.error('[CRM Error] /forms/ failed:', err.message);
       return { forms: [] };
@@ -158,6 +191,7 @@ export async function fetchSubmissionsDashboard() {
       return { customFields: [] };
     }),
     ghlFetch(`/forms/submissions?locationId=${GHL_LOCATION_ID}&startAt=2020-01-01&limit=100&page=1`),
+    fetchExternalPromoSubmissions(),
   ]);
 
   const allSubmissions = [...(subPage1.submissions || [])];
@@ -225,9 +259,13 @@ export async function fetchSubmissionsDashboard() {
   );
 
   let totalOpps = 0;
-  // Key: contactId:pipelineId -> opp, and fallback contactId -> opp
+  // Key: contactId:pipelineId -> opp, fallback contactId -> opp, plus email/phone indexes for external forms
   const oppsByContactAndPipeline = new Map();
   const oppsByContact = new Map();
+  const oppsByEmailAndPipeline = new Map();
+  const oppsByPhoneAndPipeline = new Map();
+
+  const normalizePhone = (p) => String(p || '').replace(/\D/g, '').slice(-10);
 
   for (const res of oppResults) {
     totalOpps += res.opps.length;
@@ -236,6 +274,21 @@ export async function fetchSubmissionsDashboard() {
         oppsByContactAndPipeline.set(`${opp.contact.id}:${res.pipelineId}`, opp);
         if (!oppsByContact.has(opp.contact.id)) {
           oppsByContact.set(opp.contact.id, opp);
+        }
+      }
+      if (opp.contact?.email) {
+        const emailKey = `${opp.contact.email.trim().toLowerCase()}:${res.pipelineId}`;
+        if (!oppsByEmailAndPipeline.has(emailKey)) {
+          oppsByEmailAndPipeline.set(emailKey, opp);
+        }
+      }
+      if (opp.contact?.phone) {
+        const phoneDigits = normalizePhone(opp.contact.phone);
+        if (phoneDigits) {
+          const phoneKey = `${phoneDigits}:${res.pipelineId}`;
+          if (!oppsByPhoneAndPipeline.has(phoneKey)) {
+            oppsByPhoneAndPipeline.set(phoneKey, opp);
+          }
         }
       }
     }
@@ -389,6 +442,102 @@ export async function fetchSubmissionsDashboard() {
       fields,
     };
   });
+
+  // Step 7: Merge external Holiday Promo submissions (from AI Studio Cloud API)
+  const holidayPipeline =
+    pipelines.find((p) => p.name.toLowerCase() === 'holiday promo form status') || null;
+  const holidayStages = holidayPipeline?.stages || [];
+
+  for (const promo of externalPromoSubs) {
+    const email = promo.email ? String(promo.email).trim() : null;
+    const phone = promo.phone ? String(promo.phone).trim() : null;
+    const fullName = `${promo.firstName || ''} ${promo.lastName || ''}`.trim() || 'Unknown';
+
+    let matchedOpp = null;
+    if (holidayPipeline && email) {
+      matchedOpp = oppsByEmailAndPipeline.get(`${email.toLowerCase()}:${holidayPipeline.id}`) || null;
+    }
+    if (!matchedOpp && holidayPipeline && phone) {
+      const digits = normalizePhone(phone);
+      if (digits) matchedOpp = oppsByPhoneAndPipeline.get(`${digits}:${holidayPipeline.id}`) || null;
+    }
+
+    let statusValue = '—';
+    let pipelineStageId = null;
+    const opportunityId = matchedOpp?.id || null;
+    const contactId = matchedOpp?.contact?.id || null;
+    const pipelineId = holidayPipeline?.id || matchedOpp?.pipelineId || null;
+
+    if (matchedOpp?.pipelineStageId) {
+      const stageInfo = stagesById.get(matchedOpp.pipelineStageId);
+      if (stageInfo) {
+        statusValue = stageInfo.stageName;
+        pipelineStageId = matchedOpp.pipelineStageId;
+        matchedStatusesCount++;
+      }
+    }
+
+    if (statusValue !== '—') {
+      allStatusesSet.add(statusValue);
+    }
+
+    const items = Array.isArray(promo.items) ? promo.items : [];
+    const orderLinesText = items
+      .map((item) => {
+        const qty = item.quantity ?? 1;
+        const unitNote = item.unit ? ` · ${item.unit}` : '';
+        const fromNote = item.fromPrice ? ' (starting price)' : '';
+        const category = item.categoryTitle ? `${item.categoryTitle}${unitNote}` : '';
+        return `${qty}x ${item.name}${category ? ` (${category})` : ''} — ${formatCents(item.discountedCents)} (was ${formatCents(item.originalCents)})${fromNote}`;
+      })
+      .join('\n');
+
+    const fields = [];
+    if (promo.reference) fields.push({ key: 'reference', label: 'Promo Reference', value: String(promo.reference) });
+    if (promo.dogs) fields.push({ key: 'dogs', label: 'Dog Name(s) and Size', value: String(promo.dogs) });
+    if (promo.notes) fields.push({ key: 'notes', label: 'Notes or Questions', value: String(promo.notes) });
+    if (orderLinesText) fields.push({ key: 'items', label: `Order Items (${items.length})`, value: orderLinesText });
+    if (promo.originalTotalCents != null) {
+      fields.push({ key: 'originalTotalCents', label: 'Original Total', value: formatCents(promo.originalTotalCents) });
+    }
+    if (promo.savingsTotalCents != null) {
+      fields.push({ key: 'savingsTotalCents', label: 'Total Savings (25%)', value: `-${formatCents(promo.savingsTotalCents)}` });
+    }
+    if (promo.estimatedChargeCents != null) {
+      fields.push({ key: 'estimatedChargeCents', label: 'Estimated Charge', value: formatCents(promo.estimatedChargeCents) });
+    }
+    if (promo.monthlyCents > 0) {
+      fields.push({ key: 'monthlyCents', label: 'Monthly Billing Portion', value: formatCents(promo.monthlyCents) });
+    }
+    fields.push({
+      key: 'authorized',
+      label: 'Charge Authorization',
+      value: promo.authorized ? 'Authorized' : 'Not Authorized',
+    });
+
+    normalizedSubmissions.push({
+      id: promo.id || promo.reference || Math.random().toString(36).substring(7),
+      submissionId: promo.reference || promo.id,
+      contactId,
+      submittedAt: promo.submittedAt || new Date().toISOString(),
+      formId: 'happy-tails-holiday-promo',
+      formName: 'Happy Tails Holiday Promo Inquiry',
+      formDisplayName: 'Holiday Promo',
+      contact: {
+        name: fullName,
+        email,
+        phone,
+      },
+      service: null,
+      status: statusValue,
+      pipelineId,
+      pipelineStageId,
+      opportunityId,
+      availableStages: holidayStages,
+      fields,
+    });
+  }
+  console.log(`[Promo Feed] Merged ${externalPromoSubs.length} external Holiday Promo submissions`);
 
   // Sort descending by submittedAt
   normalizedSubmissions.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());

@@ -36,7 +36,7 @@ interface Props {
 
 export function getStatusColorClass(status: string): string {
   const s = status.toLowerCase();
-  if (s.includes('converted') || s.includes('booked') || s.includes('confirmed') || s.includes('complete')) {
+  if (s.includes('converted') || s.includes('booked') || s.includes('confirmed') || s.includes('complete') || s.includes('paid')) {
     return 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100';
   }
   if (s.includes('trial')) {
