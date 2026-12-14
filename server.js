@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dns from 'node:dns';
 import { fetchSubmissionsDashboard, updateSubmissionStatus } from './server/ghl.js';
+import { handlePromoSubmissionsNodeReq } from './server/promo-db.js';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -42,6 +43,12 @@ const server = http.createServer(async (req, res) => {
 
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
+
+  // API Route: GET / POST /api/promo-submissions
+  if (pathname === '/api/promo-submissions') {
+    await handlePromoSubmissionsNodeReq(req, res);
+    return;
+  }
 
   // API Route: GET /api/submissions
   if (pathname === '/api/submissions') {

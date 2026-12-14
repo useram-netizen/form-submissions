@@ -2,6 +2,7 @@ import dns from 'node:dns';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { listPromoSubmissionsFromNeon } from './promo-db.js';
 
 // Force IPv4 lookup first on Windows to avoid Cloudflare IPv6 connection timeouts
 try {
@@ -30,6 +31,16 @@ function formatCents(cents) {
 }
 
 async function fetchExternalPromoSubmissions() {
+  // Primary: read directly from Neon Postgres (always-on, zero vibepreview cold-start 522s)
+  if (process.env.DATABASE_URL) {
+    try {
+      return await listPromoSubmissionsFromNeon();
+    } catch (err) {
+      console.error('[Neon Promo DB Error] Failed to read promo_submissions from Neon:', err.message);
+      // Fall through to legacy HTTP feed if configured
+    }
+  }
+
   if (!PROMO_API_URL || !SUBMISSIONS_API_SECRET) {
     return [];
   }

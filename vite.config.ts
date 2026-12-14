@@ -3,6 +3,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { fetchSubmissionsDashboard, updateSubmissionStatus } from './server/ghl.js';
+import { handlePromoSubmissionsNodeReq } from './server/promo-db.js';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -15,6 +16,8 @@ export default defineConfig({
     {
       name: 'ghl-api-server',
       configureServer(server) {
+        server.middlewares.use('/api/promo-submissions', handlePromoSubmissionsNodeReq);
+
         server.middlewares.use('/api/submissions', async (req, res) => {
           if (req.method !== 'GET') {
             res.statusCode = 405;

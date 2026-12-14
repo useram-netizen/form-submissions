@@ -10,6 +10,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@neon/config": "^1.14.20",
+    "@neon/env": "^2.1.23",
+    "@neondatabase/serverless": "^1.2.2",
     "@tailwindcss/vite": "^4.2.1",
     "dotenv": "^16.4.7",
     "lucide-react": "^1.16.0",
